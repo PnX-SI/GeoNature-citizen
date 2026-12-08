@@ -7,12 +7,14 @@
 
 ### :bug: Fixes
 
-* Fix error on observations API when there is no observations.
-* Fix error while saving observations on chrome based web browsers.
+* Fix error on observations API when there is no observations (initialize `cd_nom_list` in `get_all_observations`).
+* Fix taxon selection on Chrome based browsers: use `(change)` event on `<select>` instead of `(click)` on `<option>` in observation form, with new `onTaxonSelectedByCdNom` method.
+* Rename `onSelectedTaxon` to `onAutocompleteSelectedTaxon` in observation form to avoid ambiguity.
 
 ### :technologist: Development
 
-* Minor update on backend and frontend dependencies.
+* Minor update on backend dependencies (Poetry 2.2.1 to 2.4.1, cachelib 0.13.0 to 0.14.0, certifi and others).
+* Minor update on frontend dependencies (tslint `~5.18.0` to `^5.20.1` and others).
 
 ## 1.3.3 - 2026-04-15
 
