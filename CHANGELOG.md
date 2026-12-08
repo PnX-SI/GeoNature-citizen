@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 1.3.4 - 2026-04-15
+
+> [!WARNING]
+> **Version 1.3.x will be the latest release compatible with python 3.9**
+
+### :bug: Fixes
+
+* Fix error on observations API when there is no observations (initialize `cd_nom_list` in `get_all_observations`).
+* Fix taxon selection on Chrome based browsers: use `(change)` event on `<select>` instead of `(click)` on `<option>` in observation form, with new `onTaxonSelectedByCdNom` method.
+* Rename `onSelectedTaxon` to `onAutocompleteSelectedTaxon` in observation form to avoid ambiguity.
+
+### :technologist: Development
+
+* Minor update on backend dependencies (Poetry 2.2.1 to 2.4.1, cachelib 0.13.0 to 0.14.0, certifi and others).
+* Minor update on frontend dependencies (tslint `~5.18.0` to `^5.20.1` and others).
+
 ## 1.3.3 - 2026-04-15
 
 > [!WARNING]
@@ -11,6 +27,7 @@
 * Fix missing translations on validation modal button (fix [#467 issue comment](https://github.com/PnX-SI/GeoNature-citizen/issues/467#issuecomment-4163231028)).
 * Enable `0` value in count input (fix #472).
 * Improve documentation for validation module (fix #467)
+
 
 
 ## 1.3.2 - 2025-12-01

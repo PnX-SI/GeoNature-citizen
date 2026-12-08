@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 
-
+import smtplib
 import uuid
-from typing import Dict, Tuple, Union
 
 # from datetime import datetime
 from flask import Blueprint, abort, current_app, json, request
 from flask_jwt_extended import jwt_required
 from geoalchemy2.shape import from_shape
 from geojson import FeatureCollection
+from server import db
+from shapely.errors import ShapelyError
+from shapely.geometry import shape
+from sqlalchemy import desc
+from sqlalchemy.exc import SQLAlchemyError
+from utils_flask_sqla.response import json_resp
+
 from gncitizen.core.commons.models import MediaModel, ProgramsModel
 from gncitizen.utils.env import admin
 from gncitizen.utils.errors import GeonatureApiError
@@ -22,10 +28,6 @@ from gncitizen.utils.taxonomy import (
     set_taxa_info_from_taxhub,
     taxhub_rest_get_taxon_list,
 )
-from server import db
-from shapely.geometry import Point, shape
-from sqlalchemy import desc
-from utils_flask_sqla.response import json_resp
 
 from .admin import ObservationView
 from .models import (
@@ -40,6 +42,8 @@ from .models import (
 
 # DOING: TaxRef REST as alternative
 # from gncitizen.core.taxonomy.routes import get_list
+
+logger = current_app.logger
 
 
 obstax_api = Blueprint("obstax", __name__)
@@ -176,29 +180,29 @@ def post_observation():
     """
     try:
         request_datas = request.form
-        current_app.logger.debug("[post_observation] request data:", request_datas)
+        logger.debug("[post_observation] request data: %s", request_datas)
         datas2db = {}
         for field in request_datas:
             if hasattr(ObservationModel, field):
                 datas2db[field] = request_datas[field]
-        current_app.logger.debug("[post_observation] datas2db: %s", datas2db)
+        logger.debug("[post_observation] datas2db: %s", datas2db)
 
         try:
             newobs = ObservationModel(**datas2db)
-            current_app.logger.debug("[post_observation] nowobs ", newobs)
+            logger.debug("[post_observation] nowobs %s", newobs)
         except Exception as e:
-            current_app.logger.warning("[post_observation] data2db ", e)
+            logger.warning("[post_observation] data2db %s", e)
             raise GeonatureApiError(e)
 
         try:
             geometry = json.loads(request_datas["geometry"])
             shape_geometry = shape(geometry)
             newobs.geom = from_shape(shape_geometry, srid=4326)
-            current_app.logger.debug("[post_observation] newobs geom ", newobs.geom)
+            logger.debug("[post_observation] newobs geom %s", newobs.geom)
             if not newobs.municipality:
                 newobs.municipality = get_municipality_id_from_wkb(shape_geometry)
         except Exception as e:
-            current_app.logger.warning("[post_observation] coords ", e)
+            logger.warning("[post_observation] coords %s", e)
             raise GeonatureApiError(e) from e
 
         try:
@@ -206,7 +210,7 @@ def post_observation():
             if json_data is not None:
                 newobs.json_data = json.loads(json_data)
         except Exception as e:
-            current_app.logger.warning("[post_observation] json_data ", e)
+            logger.warning("[post_observation] json_data %s", e)
             raise GeonatureApiError(e) from e
 
         role = get_user_if_exists()
@@ -233,10 +237,10 @@ def post_observation():
         newobs.uuid_sinp = uuid.uuid4()
         db.session.add(newobs)
         db.session.commit()
-        current_app.logger.debug(newobs.as_dict())
+        logger.debug(newobs.as_dict())
         # Réponse en retour
         features = get_one_observation(newobs.id_observation).get_feature()
-        current_app.logger.debug("FEATURES: {}".format(features))
+        logger.debug("FEATURES: {}".format(features))
         # Enregistrement de la photo et correspondance Obs Photo
         try:
             file = save_upload_files(
@@ -246,7 +250,7 @@ def post_observation():
                 newobs.id_observation,
                 ObservationMediaModel,
             )
-            current_app.logger.debug("[post_observation] ObsTax UPLOAD FILE {}".format(file))
+            logger.debug(f"[post_observation] ObsTax UPLOAD FILE {file}")
 
             newobs = (
                 db.session.query(ObservationModel)
@@ -264,8 +268,8 @@ def post_observation():
                 taxon_list_data = None
 
             features_with_taxhub_info = set_taxa_info_from_taxhub(taxon_list_data, [features])
-        except Exception as e:
-            current_app.logger.warning("[post_observation] ObsTax ERROR ON FILE SAVING", str(e))
+        except (OSError, SQLAlchemyError, ValueError, KeyError) as e:
+            logger.warning("[post_observation] ObsTax ERROR ON FILE SAVING %s", str(e))
             # raise GeonatureApiError(e)
         return (
             {
@@ -278,15 +282,15 @@ def post_observation():
             200,
         )
 
-    except Exception as e:
-        current_app.logger.critical("[post_observation] Error: %s", str(e))
+    except (GeonatureApiError, SQLAlchemyError) as e:
+        logger.critical("[post_observation] Error: %s", str(e))
         return {"message": str(e)}, 400
 
 
 @obstax_api.route("/observations", methods=["GET"])
 @json_resp
 @jwt_required(optional=True)
-def get_all_observations() -> Union[FeatureCollection, Tuple[Dict, int]]:
+def get_all_observations() -> FeatureCollection | tuple[dict, int]:
     """Get all observations from all programs
     GET
         ---
@@ -302,59 +306,58 @@ def get_all_observations() -> Union[FeatureCollection, Tuple[Dict, int]]:
     per_page = int(args.pop("per_page", 1000))
     page = int(args.pop("page", 1))
     id_role = get_id_role_if_exists()
+    logger.debug("<get_all_observations> id_role %s", id_role)
 
     if validation_process and id_role:
         args["id_role__notequal"] = id_role
 
     filters = get_filter_by_args(ObservationModel, args)
-    try:
-        query = (
-            db.session.query(
-                ObservationModel,
-            )
-            .filter(ProgramsModel.is_active)
-            .join(
-                ProgramsModel,
-                ProgramsModel.id_program == ObservationModel.id_program,
-                isouter=True,
-            )
-            .order_by(desc(ObservationModel.date))
-            .filter(*filters)
+    query = (
+        db.session.query(
+            ObservationModel,
         )
+        .filter(ProgramsModel.is_active)
+        .join(
+            ProgramsModel,
+            ProgramsModel.id_program == ObservationModel.id_program,
+            isouter=True,
+        )
+        .order_by(desc(ObservationModel.date))
+        .filter(*filters)
+    )
 
-        if paginate:
-            query = query.paginate(page=page, per_page=per_page)
-            observations = query.items
-        else:
-            observations = query.all()
-        features = [obs.get_feature() for obs in observations]
+    if paginate:
+        query = query.paginate(page=page, per_page=per_page)
+        observations = query.items
+    else:
+        observations = query.all()
+    features = [obs.get_feature() for obs in observations]
 
-        id_taxonomy_list = None
-        params = {}
-        if observations:
-            id_taxonomy_list = observations[0].program_ref.taxonomy_list
-            cd_nom_list = map(str, {obs.cd_nom for obs in observations})
-            if cd_nom_list:
-                params["cd_nom"] = ",".join(cd_nom_list)
-            if id_taxonomy_list:
-                params["id_liste"] = id_taxonomy_list
+    id_taxonomy_list = None
+    cd_nom_list = None
+    params = {}
+    if observations:
+        id_taxonomy_list = observations[0].program_ref.taxonomy_list
+        cd_nom_list = map(str, {obs.cd_nom for obs in observations})
+        if cd_nom_list:
+            params["cd_nom"] = ",".join(cd_nom_list)
+        if id_taxonomy_list:
+            params["id_liste"] = id_taxonomy_list
 
-        if id_taxonomy_list or cd_nom_list:
-            taxon_list_data = taxhub_rest_get_taxon_list(params_to_update=params)
-            features_with_taxhub_info = set_taxa_info_from_taxhub(taxon_list_data, features)
-        else:
-            features_with_taxhub_info = features
+    if id_taxonomy_list or cd_nom_list:
+        taxon_list_data = taxhub_rest_get_taxon_list(params_to_update=params)
+        features_with_taxhub_info = set_taxa_info_from_taxhub(taxon_list_data, features)
+    else:
+        features_with_taxhub_info = features
 
-        feature_collection = FeatureCollection(features_with_taxhub_info)
+    feature_collection = FeatureCollection(features_with_taxhub_info)
 
-        if paginate:
-            feature_collection["per_page"] = query.per_page
-            feature_collection["page"] = query.page
-            feature_collection["total"] = query.total
-            feature_collection["pages"] = query.pages
-        return feature_collection
-    except Exception as e:
-        raise e
+    if paginate:
+        feature_collection["per_page"] = query.per_page
+        feature_collection["page"] = query.page
+        feature_collection["total"] = query.total
+        feature_collection["pages"] = query.pages
+    return feature_collection
 
 
 @obstax_api.route("/validation_statuses")
@@ -381,7 +384,7 @@ def get_rewards(id):
     from gncitizen.utils.rewards import get_badges, get_rewards
 
     badges, rewards = get_badges(id), get_rewards(id)
-    current_app.logger.debug("rewards: %s", json.dumps(rewards, indent=4))
+    logger.debug("rewards: %s", json.dumps(rewards, indent=4))
     return (
         {
             "badges": badges,
@@ -424,16 +427,16 @@ def update_observation():
                 update_obs["geom"] = from_shape(shape_geometry, srid=4326)
                 if not update_obs["municipality"]:
                     update_obs["municipality"] = get_municipality_id_from_wkb(shape_geometry)
-            except Exception as e:
-                current_app.logger.warning("[post_observation] coords ", e)
-                raise GeonatureApiError(e)
+            except (ValueError, KeyError, ShapelyError, SQLAlchemyError) as e:
+                logger.warning("[post_observation] coords %s", e)
+                raise GeonatureApiError(e) from e
         if "json_data" in update_data:
             try:
                 json_data = update_data.get("json_data")
                 if json_data is not None:
                     update_obs["json_data"] = json.loads(json_data)
-            except Exception as e:
-                current_app.logger.warning("[update_observation] json_data ", e)
+            except json.JSONDecodeError as e:
+                logger.warning("[update_observation] json_data %s", e)
                 raise GeonatureApiError(e)
 
         observation_to_update.update(update_obs, synchronize_session="fetch")
@@ -449,8 +452,8 @@ def update_observation():
                 db.session.query(MediaModel).filter(
                     MediaModel.id_media.in_(tuple(id_media_to_delete))
                 ).delete(synchronize_session="fetch")
-        except Exception as e:
-            current_app.logger.warning("[update_observation] delete media ", e)
+        except (SQLAlchemyError, ValueError) as e:
+            logger.warning("[update_observation] delete media %s", e)
             raise GeonatureApiError(e)
 
         try:
@@ -461,10 +464,10 @@ def update_observation():
                 update_data.get("id_observation"),
                 ObservationMediaModel,
             )
-            current_app.logger.debug("[post_observation] ObsTax UPLOAD FILE {}".format(file))
+            logger.debug(f"[post_observation] ObsTax UPLOAD FILE {file}")
 
-        except Exception as e:
-            current_app.logger.warning("[post_observation] ObsTax ERROR ON FILE SAVING", str(e))
+        except (OSError, SQLAlchemyError, ValueError, KeyError) as e:
+            logger.warning("[post_observation] ObsTax ERROR ON FILE SAVING %s", str(e))
             # raise GeonatureApiError(e)
         obs_validation = (
             "non_validatable_status" in update_data
@@ -480,9 +483,9 @@ def update_observation():
             obs_to_update_obj = observation_to_update.one()
             new_validation_status = ValidationStatus.VALIDATED
             if non_validatable_status:
-                status = [
+                status = next(
                     s for s in INVALIDATION_STATUSES if s["value"] == non_validatable_status
-                ][0]
+                )
                 new_validation_status = ValidationStatus[status["link"]]
 
             obs_to_update_obj.validation_status = new_validation_status
@@ -510,6 +513,7 @@ def update_observation():
                             observation=f"{obs_to_update_obj.name} (#{obs_to_update_obj.id_observation})",
                         ),
                         to=observer.email,
+                        from_addr=current_app.config["MAIL"]["MAIL_FROM_ADDR"],
                         html_message=current_app.config["VALIDATION_EMAIL"][
                             "HTML_TEMPLATE"
                         ].format(
@@ -518,13 +522,13 @@ def update_observation():
                             username=observer.username,
                         ),
                     )
-                except Exception as e:
-                    current_app.logger.warning("send validation_email failed. %s", str(e))
+                except (smtplib.SMTPException, OSError) as e:
+                    logger.warning("send validation_email failed. %s", str(e))
                     return {"message": f"""send validation_email failed: "{str(e)}" """}, 400
 
         return ("observation updated successfully"), 200
-    except Exception as e:
-        current_app.logger.critical("[post_observation] Error: %s", str(e))
+    except (GeonatureApiError, SQLAlchemyError) as e:
+        logger.critical("[post_observation] Error: %s", str(e))
         return {"message": str(e)}, 400
 
 
@@ -544,5 +548,5 @@ def delete_observation(id_obs):
             return {"message": "observation deleted successfully"}, 200
         else:
             return {"message": "delete unauthorized"}, 403
-    except Exception as e:
+    except SQLAlchemyError as e:
         return {"message": str(e)}, 500
