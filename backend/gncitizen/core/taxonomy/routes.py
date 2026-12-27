@@ -293,7 +293,9 @@ def get_taxon_from_cd_nom(cd_nom):
     """
     """Renvoie la fiche TaxRef de l'espèce d'après le cd_nom"""
     try:
-        return get_taxa_by_cd_nom(cd_nom=cd_nom)
+        taxon = get_taxa_by_cd_nom(cd_nom=cd_nom)
+        # Le frontend attend un tableau de taxons pour cette route.
+        return [taxon] if taxon else []
     except Exception as e:
         return {"message": str(e)}, 400
 

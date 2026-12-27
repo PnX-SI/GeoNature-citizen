@@ -244,7 +244,8 @@ def get_taxa_by_cd_nom(cd_nom, params_to_update: Dict = {}) -> Dict:
         params.update(params_to_update)
     res = session.get(url, params=params)
     taxon_info = res.json()
-    return reformat_taxa(taxon_info)
+    taxa = reformat_taxa(taxon_info)
+    return taxa[0] if taxa else {}
 
 
 def set_taxa_info_from_taxhub(taxhub_data, features):

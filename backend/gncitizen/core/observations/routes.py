@@ -230,7 +230,7 @@ def post_observation():
         # If taxon name is not provided: call taxhub
         if not newobs.name:
             taxon = get_taxa_by_cd_nom(newobs.cd_nom)
-            newobs.name = taxon.get("nom_vern", "")
+            newobs.name = (taxon.get("taxref") or {}).get("nom_vern") or ""
 
         newobs.validation_status = ValidationStatus.NOT_VALIDATED
 
